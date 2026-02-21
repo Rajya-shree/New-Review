@@ -1,0 +1,164 @@
+# Docker Compose configuration for Resume Screening Engine
+# Supports multiple platforms: macOS (Intel/Apple Silicon), Linux (x86/ARM), Windows (WSL2)
+#
+# Usage:
+#   docker-compose up                    # Standard usage
+#   docker-compose up --build            # Rebuild images
+#   docker-compose up --build --no-cache # Clean rebuild
+#
+# Platform-specific notes:
+#   - macOS (Intel):     Works with standard Docker Desktop
+#   - macOS (Apple Silicon): Works with Docker Desktop 4.0+ (native ARM64 support)
+#   - Linux (x86_64):    Works with Docker and Docker Compose
+#   - Linux (ARM/ARM64): Works with Docker (supports ARM64 architecture)
+#   - Windows (WSL2):    Requires Docker Desktop with WSL2 backend enabled
+#   - Windows (Hyper-V): Legacy support (may have performance issues)
+
+services:
+  # =========================================================================
+  # API Service - FastAPI Backend
+  # =========================================================================
+  api:
+    build:
+      context: ./resume-screening-engine
+      dockerfile: Dockerfile
+      # Platform specification - Docker automatically builds for target platform
+      # Remove or modify these lines if experiencing build issues
+      platforms:
+        - "linux/amd64"      # Intel/AMD Linux, macOS Intel (via emulation), Windows
+        - "linux/arm64"      # Apple Silicon Mac, ARM Linux (Raspberry Pi, etc.)
+        # - "linux/arm/v7"   # Uncomment for 32-bit ARM (older Raspberry Pi models)
+    
+    container_name: resume-api
+    
+    ports:
+      - "8000:8000"  # API on port 8000
+    
+    # Environment variables - customize per machine
+    environment:
+      PYTHONUNBUFFERED: "1"          # Python output directly to console
+      LOG_LEVEL: "INFO"              # Logging level: DEBUG, INFO, WARNING, ERROR
+      # Machine-specific overrides (uncomment as needed):
+      # CUDA_VISIBLE_DEVICES: ""      # Disable GPU on machines without NVIDIA support
+      # OMP_NUM_THREADS: "4"          # Limit OpenMP threads on resource-constrained machines
+      # PYTORCH_ENABLE_MPS_FALLBACK: "1"  # Enable fallback for Apple Silicon GPU issues
+    
+    # Volume mounts for persistent data
+    volumes:
+      # Mount ml_data directory for feedback storage (survives container restart)
+      - ./resume-screening-engine/ml_data:/app/ml_data
+      # Optional: Mount app code for live development (comment out for production)
+      # - ./resume-screening-engine/app:/app/app
+    
+    # Health check - ensures API is ready before UI starts
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s  # Increased for slower machines
+    
+    networks:
+      - resume-network
+    
+    # Restart policy - keeps service running if it crashes
+    restart: unless-stopped
+    
+    # Resource limits - customize based on machine specs
+    # Uncomment to limit resources on low-spec machines
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: "2"
+    #       memory: 2G
+    #     reservations:
+    #       cpus: "1"
+    #       memory: 1G
+
+  # =========================================================================
+  # UI Service - Streamlit Frontend
+  # =========================================================================
+  ui:
+    build:
+      context: ./resume-screening-engine
+      dockerfile: Dockerfile
+      platforms:
+        - "linux/amd64"
+        - "linux/arm64"
+    
+    container_name: resume-ui
+    
+    ports:
+      - "8501:8501"  # Streamlit on port 8501
+    
+    # Override the default CMD to run Streamlit instead of FastAPI
+    # This is critical: each service needs its own command
+    command: streamlit run frontend/app.py --server.port=8501 --server.address=0.0.0.0
+    
+    # Environment variables for Streamlit
+    environment:
+      PYTHONUNBUFFERED: "1"
+      STREAMLIT_SERVER_PORT: "8501"
+      STREAMLIT_SERVER_ADDRESS: "0.0.0.0"
+      STREAMLIT_SERVER_HEADLESS: "true"  # Run in headless mode (no browser)
+      # Machine-specific settings:
+      # STREAMLIT_CLIENT_TOOLBARPOSITION: "bottom"  # Move toolbar for better UX
+      # STREAMLIT_LOGGER_LEVEL: "info"
+    
+    depends_on:
+      api:
+        condition: service_healthy  # Wait for API health check before starting
+    
+    volumes:
+      - ./resume-screening-engine/ml_data:/app/ml_data
+      # Optional: Hot reload for development
+      # - ./resume-screening-engine/frontend:/app/frontend
+    
+    networks:
+      - resume-network
+    
+    restart: unless-stopped
+    
+    # Resource limits for low-spec machines
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: "1"
+    #       memory: 1G
+
+# ============================================================================
+# Network Configuration
+# ============================================================================
+# Custom bridge network for inter-service communication
+networks:
+  resume-network:
+    driver: bridge
+    # Optional: Custom subnet for network isolation
+    # ipam:
+    #   config:
+    #     - subnet: 172.20.0.0/16
+
+# ============================================================================
+# Platform-Specific Setup Instructions
+# ============================================================================
+#
+# MACOS (Intel & Apple Silicon):
+#   1. Ensure Docker Desktop 4.0+ is installed
+#   2. Run: docker-compose up --build
+#   3. If ARM64 build fails: docker buildx create --use
+#
+# LINUX (x86_64 & ARM64):
+#   1. Install Docker: curl -fsSL https://get.docker.com -o get-docker.sh && sh get-docker.sh
+#   2. Install Docker Compose: sudo curl -L "https://github.com/docker/compose/releases/download/v2.24.0/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose && sudo chmod +x /usr/local/bin/docker-compose
+#   3. Run: docker-compose up --build
+#
+# WINDOWS (WSL2):
+#   1. Ensure Docker Desktop with WSL2 backend is enabled
+#   2. Open PowerShell and navigate to project directory
+#   3. Run: docker-compose up --build
+#   4. If issues: Increase WSL2 memory in ~/.wslconfig
+#
+# WINDOWS (Hyper-V - Legacy):
+#   1. Install Docker Desktop (Hyper-V mode)
+#   2. Performance may be slower than WSL2
+#   3. Run: docker-compose up --build
